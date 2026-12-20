@@ -1,12 +1,13 @@
 use crate::backends::DeviceFontRenderer;
 use crate::cli::{GameModePreference, OpenUrlMode};
 use crate::gui::ThemePreference;
+use crate::input_map::KeyMapping;
 use crate::log::FilenamePattern;
 use crate::preferences::storage::StorageBackend;
 use crate::preferences::{GlobalPreferencesWatchers, SavedGlobalPreferences};
 use ruffle_frontend_utils::parse::DocumentHolder;
 use ruffle_render_wgpu::clap::{GraphicsBackend, PowerPreference};
-use toml_edit::value;
+use toml_edit::{Array, Item, Table, value};
 use unic_langid::LanguageIdentifier;
 
 pub struct PreferencesWriter<'a>(
@@ -154,6 +155,33 @@ impl<'a> PreferencesWriter<'a> {
             values.device_font_renderer = device_font_renderer;
         });
     }
+
+    pub fn set_key_mappings(&mut self, key_mappings: Vec<KeyMapping>) {
+        self.0.edit(|values, toml_document| {
+            if key_mappings.is_empty() {
+                toml_document.remove("key_mappings");
+            } else {
+                let mut table = Table::new();
+                for mapping in &key_mappings {
+                    if mapping.targets.len() == 1 {
+                        table[mapping.source.as_str().as_str()] =
+                            value(mapping.targets[0].as_str());
+                    } else {
+                        let mut arr = Array::new();
+                        for target in &mapping.targets {
+                            arr.push(target.as_str());
+                        }
+                        table[mapping.source.as_str().as_str()] = Item::Value(arr.into());
+                    }
+                }
+                toml_document["key_mappings"] = Item::Table(table);
+            }
+            values.key_mappings.clone_from(&key_mappings);
+        });
+        if let Some(watcher) = self.1.map(|w| &w.key_mappings_watcher) {
+            let _ = watcher.send(key_mappings);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +195,27 @@ mod tests {
         SavedGlobalPreferences,
         PreferencesWriter
     );
+
+    #[test]
+    fn set_key_mappings() {
+        use crate::input_map::NamedKeyCode;
+
+        let mappings = vec![
+            KeyMapping::new(NamedKeyCode::W, vec![NamedKeyCode::Up]).unwrap(),
+            KeyMapping::new(NamedKeyCode::L, vec![NamedKeyCode::A, NamedKeyCode::S]).unwrap(),
+        ];
+        test(
+            "",
+            |writer| writer.set_key_mappings(mappings),
+            "[key_mappings]\nw = \"up\"\nl = [\"a\", \"s\"]\n",
+        );
+
+        test(
+            "[key_mappings]\nw = \"up\"\n",
+            |writer| writer.set_key_mappings(vec![]),
+            "",
+        );
+    }
 
     #[test]
     fn set_graphics_backend() {

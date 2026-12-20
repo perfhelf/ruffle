@@ -1,11 +1,9 @@
 use crate::custom_event::{OpenType, RuffleEvent};
 use crate::gui::{GuiController, MENU_HEIGHT};
+use crate::input_map::{KeyMapping, KeyboardRemapper, merge_key_mappings};
 use crate::player::{LaunchOptions, PlayerController};
 use crate::preferences::GlobalPreferences;
-use crate::util::{
-    get_screen_size, gilrs_button_to_gamepad_button, winit_input_to_ruffle_key_descriptor,
-    winit_to_ruffle_text_control,
-};
+use crate::util::{get_screen_size, gilrs_button_to_gamepad_button, winit_to_ruffle_text_control};
 use anyhow::Error;
 use gilrs::{Event, EventType, Gilrs};
 use ruffle_core::FloatDuration;
@@ -16,6 +14,7 @@ use ruffle_frontend_utils::content::ContentDescriptor;
 use ruffle_render::backend::ViewportDimensions;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio::sync::broadcast::Receiver;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use winit::event::{ElementState, Ime, KeyEvent, Modifiers, StartCause, WindowEvent};
@@ -39,6 +38,8 @@ struct MainWindow {
     mouse_move_pending: bool,
 
     modifiers: Modifiers,
+    key_remapper: KeyboardRemapper,
+    key_mappings_watcher: Receiver<Vec<KeyMapping>>,
     min_window_size: LogicalSize<u32>,
     max_window_size: PhysicalSize<u32>,
     no_gui: bool,
@@ -135,6 +136,9 @@ impl MainWindow {
                 self.handle_player_event(PlayerEvent::FocusGained);
             }
             WindowEvent::Focused(false) => {
+                for ev in self.key_remapper.release_all() {
+                    self.handle_player_event(ev);
+                }
                 self.handle_player_event(PlayerEvent::FocusLost);
             }
             WindowEvent::MouseInput { button, state, .. } => {
@@ -228,10 +232,15 @@ impl MainWindow {
                         .send_event(RuffleEvent::ExitFullScreen);
                 }
 
-                let key = winit_input_to_ruffle_key_descriptor(&event);
+                let bypass_remap = self.gui.wants_keyboard_input()
+                    || self.modifiers.state().control_key()
+                    || (self.modifiers.state().super_key() && cfg!(target_os = "macos"));
+                let remapped_events = self.key_remapper.remap_key_event(&event, bypass_remap);
                 match event.state {
                     ElementState::Pressed => {
-                        self.handle_player_event(PlayerEvent::KeyDown { key });
+                        for player_event in remapped_events {
+                            self.handle_player_event(player_event);
+                        }
                         if let Some(control_code) =
                             winit_to_ruffle_text_control(&event, self.modifiers)
                         {
@@ -245,7 +254,9 @@ impl MainWindow {
                         }
                     }
                     ElementState::Released => {
-                        self.handle_player_event(PlayerEvent::KeyUp { key });
+                        for player_event in remapped_events {
+                            self.handle_player_event(player_event);
+                        }
                     }
                 };
             }
@@ -360,6 +371,14 @@ impl MainWindow {
     }
 
     fn about_to_wait(&mut self, gilrs: Option<&mut Gilrs>) {
+        // Hot-reload keyboard mappings when saved in Preferences.
+        while let Ok(saved) = self.key_mappings_watcher.try_recv() {
+            let effective = merge_key_mappings(&saved, &self.preferences.cli.key_map);
+            for ev in self.key_remapper.set_mappings(&effective) {
+                self.handle_player_event(ev);
+            }
+        }
+
         // When we don't have any more pending events, flush any pending mouse
         // moves, so that they can get coalesced properly.
         self.flush_mouse_move();
@@ -572,6 +591,10 @@ impl ApplicationHandler<RuffleEvent> for App {
                 loaded = LoadingState::Loaded;
             }
 
+            let key_remapper =
+                KeyboardRemapper::from_mappings(&preferences.effective_key_mappings());
+            let key_mappings_watcher = preferences.key_mappings_watcher();
+
             self.main_window = Some(MainWindow {
                 preferences,
                 gui,
@@ -588,6 +611,8 @@ impl ApplicationHandler<RuffleEvent> for App {
                 mouse_pos: PhysicalPosition::new(0.0, 0.0),
                 mouse_move_pending: false,
                 modifiers: Modifiers::default(),
+                key_remapper,
+                key_mappings_watcher,
                 time: Instant::now(),
                 next_frame_time: None,
                 event_loop_proxy,

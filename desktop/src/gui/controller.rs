@@ -524,6 +524,10 @@ impl GuiController {
         self.gui.is_context_menu_visible()
     }
 
+    pub fn wants_keyboard_input(&self) -> bool {
+        self.egui_winit.egui_ctx().egui_wants_keyboard_input()
+    }
+
     pub fn needs_render(&self) -> bool {
         Instant::now().duration_since(self.last_update) >= self.repaint_after
     }

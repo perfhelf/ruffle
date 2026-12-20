@@ -1,8 +1,10 @@
+use crate::input_map::{KeyMapping, NamedKeyCode};
 use crate::preferences::SavedGlobalPreferences;
+use clap::ValueEnum;
 use ruffle_frontend_utils::parse::{
     DocumentHolder, ParseContext, ParseDetails, ParseWarning, ReadExt,
 };
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item};
 
 /// Read the given preferences into a **guaranteed valid** `SavedGlobalPreferences`,
 /// recording any possible warnings encountered along the way.
@@ -89,6 +91,35 @@ pub fn read_preferences(input: &str) -> ParseDetails<SavedGlobalPreferences> {
 
     document.get_table_like(&mut cx, "ime", |cx, ime| {
         result.ime_enabled = ime.get_bool(cx, "enabled");
+    });
+
+    document.get_table_like(&mut cx, "key_mappings", |_cx, table| {
+        for (src_str, item) in table.iter() {
+            let Ok(source) = NamedKeyCode::from_str(src_str, true) else {
+                tracing::warn!("Ignoring unknown key_mappings source key `{src_str}`");
+                continue;
+            };
+            let targets: Vec<NamedKeyCode> = match item {
+                Item::Value(val) => {
+                    if let Some(s) = val.as_str() {
+                        NamedKeyCode::from_str(s, true).into_iter().collect()
+                    } else if let Some(arr) = val.as_array() {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .filter_map(|s| NamedKeyCode::from_str(s, true).ok())
+                            .collect()
+                    } else {
+                        tracing::warn!("Ignoring invalid key_mappings value for `{src_str}`");
+                        continue;
+                    }
+                }
+                _ => continue,
+            };
+            match KeyMapping::new(source, targets) {
+                Ok(mapping) => result.key_mappings.push(mapping),
+                Err(err) => tracing::warn!("Ignoring invalid key mapping `{src_str}`: {err}"),
+            }
+        }
     });
 
     ParseDetails {
@@ -238,6 +269,20 @@ mod tests {
                 ..Default::default()
             },
             result.values()
+        );
+        assert_eq!(Vec::<ParseWarning>::new(), result.warnings);
+    }
+
+    #[test]
+    fn key_mappings_single_and_combo() {
+        let result =
+            read_preferences("[key_mappings]\nw = \"up\"\nl = [\"a\", \"s\"]\nbadkey = \"up\"\n");
+        assert_eq!(
+            result.values().key_mappings,
+            vec![
+                KeyMapping::new(NamedKeyCode::W, vec![NamedKeyCode::Up]).unwrap(),
+                KeyMapping::new(NamedKeyCode::L, vec![NamedKeyCode::A, NamedKeyCode::S]).unwrap(),
+            ]
         );
         assert_eq!(Vec::<ParseWarning>::new(), result.warnings);
     }

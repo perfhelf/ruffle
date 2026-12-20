@@ -1,4 +1,5 @@
 use crate::RUFFLE_VERSION;
+use crate::input_map::{KeyMapping, NamedKeyCode, parse_key_mapping, to_aliases};
 use crate::preferences::storage::StorageBackend;
 use anyhow::{Error, anyhow};
 use clap::{Parser, ValueEnum};
@@ -246,6 +247,19 @@ pub struct Opt {
     )]
     pub gamepad_button: Vec<(GamepadButton, KeyCode)>,
 
+    /// Remaps a physical keyboard key to one or more target keys.
+    /// Combine multiple targets with `+`, for example: -K w=up -K l=a+s.
+    ///
+    /// Overrides matching source keys configured in preferences.toml.
+    #[clap(
+        long,
+        short = 'K',
+        value_parser(parse_key_mapping),
+        verbatim_doc_comment,
+        value_name = "SOURCE KEY>=<TARGET KEY[+TARGET KEY...]"
+    )]
+    pub key_map: Vec<KeyMapping>,
+
     /// Disable AVM2 early binding optimizations.
     ///
     /// This will cause most AS3 code to run much slower, but may expose some
@@ -276,22 +290,6 @@ fn parse_gamepad_button(mapping: &str) -> Result<(GamepadButton, KeyCode), Error
     let pos = mapping.find('=').ok_or_else(|| {
         anyhow!("invalid <gamepad button>=<key name>: no `=` found in `{mapping}`")
     })?;
-
-    fn to_aliases<T: ValueEnum>(variants: &[T]) -> String {
-        let aliases: Vec<String> = variants
-            .iter()
-            .map(|variant| {
-                variant
-                    .to_possible_value()
-                    .expect("Must have a PossibleValue")
-                    .get_name_and_aliases()
-                    .next()
-                    .expect("Must have one alias")
-                    .to_owned()
-            })
-            .collect();
-        aliases.join(", ")
-    }
 
     let button = <GamepadButton as ValueEnum>::from_str(&mapping[..pos], true).map_err(|err| {
         anyhow!(
@@ -382,127 +380,6 @@ impl FromStr for OpenUrlMode {
 }
 
 // TODO The following enum exists in order to preserve
-//   the behavior of mapping gamepad buttons,
-//   We should probably do something smarter here.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, clap::ValueEnum)]
-enum NamedKeyCode {
-    Unknown = 0,
-    MouseLeft = 1,
-    MouseRight = 2,
-    MouseMiddle = 4,
-    Backspace = 8,
-    Tab = 9,
-    Return = 13,
-    Command = 15,
-    Shift = 16,
-    Control = 17,
-    Alt = 18,
-    Pause = 19,
-    CapsLock = 20,
-    Numpad = 21,
-    Escape = 27,
-    Space = 32,
-    PgUp = 33,
-    PgDown = 34,
-    End = 35,
-    Home = 36,
-    Left = 37,
-    Up = 38,
-    Right = 39,
-    Down = 40,
-    Insert = 45,
-    Delete = 46,
-    Key0 = 48,
-    Key1 = 49,
-    Key2 = 50,
-    Key3 = 51,
-    Key4 = 52,
-    Key5 = 53,
-    Key6 = 54,
-    Key7 = 55,
-    Key8 = 56,
-    Key9 = 57,
-    A = 65,
-    B = 66,
-    C = 67,
-    D = 68,
-    E = 69,
-    F = 70,
-    G = 71,
-    H = 72,
-    I = 73,
-    J = 74,
-    K = 75,
-    L = 76,
-    M = 77,
-    N = 78,
-    O = 79,
-    P = 80,
-    Q = 81,
-    R = 82,
-    S = 83,
-    T = 84,
-    U = 85,
-    V = 86,
-    W = 87,
-    X = 88,
-    Y = 89,
-    Z = 90,
-    Numpad0 = 96,
-    Numpad1 = 97,
-    Numpad2 = 98,
-    Numpad3 = 99,
-    Numpad4 = 100,
-    Numpad5 = 101,
-    Numpad6 = 102,
-    Numpad7 = 103,
-    Numpad8 = 104,
-    Numpad9 = 105,
-    Multiply = 106,
-    Plus = 107,
-    NumpadEnter = 108,
-    NumpadMinus = 109,
-    NumpadPeriod = 110,
-    NumpadSlash = 111,
-    F1 = 112,
-    F2 = 113,
-    F3 = 114,
-    F4 = 115,
-    F5 = 116,
-    F6 = 117,
-    F7 = 118,
-    F8 = 119,
-    F9 = 120,
-    F10 = 121,
-    F11 = 122,
-    F12 = 123,
-    F13 = 124,
-    F14 = 125,
-    F15 = 126,
-    F16 = 127,
-    F17 = 128,
-    F18 = 129,
-    F19 = 130,
-    F20 = 131,
-    F21 = 132,
-    F22 = 133,
-    F23 = 134,
-    F24 = 135,
-    NumLock = 144,
-    ScrollLock = 145,
-    Semicolon = 186,
-    Equals = 187,
-    Comma = 188,
-    Minus = 189,
-    Period = 190,
-    Slash = 191,
-    Grave = 192,
-    LBracket = 219,
-    Backslash = 220,
-    RBracket = 221,
-    Apostrophe = 222,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
 pub enum FilesystemAccessMode {
     /// Always allow non-interactive access to the filesystem.

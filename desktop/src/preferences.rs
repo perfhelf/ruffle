@@ -6,6 +6,7 @@ pub mod storage;
 use crate::backends::DeviceFontRenderer;
 use crate::cli::{GameModePreference, OpenUrlMode, Opt};
 use crate::gui::ThemePreference;
+use crate::input_map::{KeyMapping, merge_key_mappings};
 use crate::log::FilenamePattern;
 use crate::preferences::read::read_preferences;
 use crate::preferences::write::PreferencesWriter;
@@ -237,6 +238,24 @@ impl GlobalPreferences {
             .device_font_renderer
     }
 
+    pub fn saved_key_mappings(&self) -> Vec<KeyMapping> {
+        self.preferences
+            .lock()
+            .expect("Non-poisoned preferences")
+            .key_mappings
+            .clone()
+    }
+
+    /// Returns saved key mappings merged with CLI `-K`/`--key-map` overrides (CLI wins per source key).
+    pub fn effective_key_mappings(&self) -> Vec<KeyMapping> {
+        let saved = self.saved_key_mappings();
+        merge_key_mappings(&saved, &self.cli.key_map)
+    }
+
+    pub fn key_mappings_watcher(&self) -> Receiver<Vec<KeyMapping>> {
+        self.watchers.key_mappings_watcher.subscribe()
+    }
+
     pub fn recents<R>(&self, fun: impl FnOnce(&Recents) -> R) -> R {
         fun(&self.recents.lock().expect("Recents is not reentrant"))
     }
@@ -296,6 +315,7 @@ pub struct SavedGlobalPreferences {
     pub open_url_mode: OpenUrlMode,
     pub ime_enabled: Option<bool>,
     pub device_font_renderer: Option<DeviceFontRenderer>,
+    pub key_mappings: Vec<KeyMapping>,
 }
 
 impl Default for SavedGlobalPreferences {
@@ -321,6 +341,7 @@ impl Default for SavedGlobalPreferences {
             open_url_mode: Default::default(),
             ime_enabled: None,
             device_font_renderer: None,
+            key_mappings: Vec::new(),
         }
     }
 }
@@ -338,12 +359,14 @@ pub struct StoragePreferences {
 #[derive(Clone)]
 pub struct GlobalPreferencesWatchers {
     theme_preference_watcher: Arc<Sender<ThemePreference>>,
+    key_mappings_watcher: Arc<Sender<Vec<KeyMapping>>>,
 }
 
 impl Default for GlobalPreferencesWatchers {
     fn default() -> Self {
         Self {
             theme_preference_watcher: Arc::new(broadcast::channel(1).0),
+            key_mappings_watcher: Arc::new(broadcast::channel(1).0),
         }
     }
 }

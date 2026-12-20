@@ -1,10 +1,11 @@
 use crate::backends::DeviceFontRenderer;
 use crate::cli::{GameModePreference, OpenUrlMode};
 use crate::gui::{ThemePreference, available_languages, optional_text, text};
+use crate::input_map::{KeyMapping, NamedKeyCode, preset_wasd_arrows, preset_wasd_uio_jkl};
 use crate::log::FilenamePattern;
 use crate::preferences::{GlobalPreferences, storage::StorageBackend};
 use cpal::traits::{DeviceTrait, HostTrait};
-use egui::{Align2, Button, Checkbox, ComboBox, DragValue, Grid, Ui, Widget, Window};
+use egui::{Align2, Button, Checkbox, ComboBox, DragValue, Grid, ScrollArea, Ui, Widget, Window};
 use ruffle_render_wgpu::backend::create_wgpu_instance;
 use ruffle_render_wgpu::clap::{GraphicsBackend, PowerPreference};
 use std::borrow::Cow;
@@ -60,6 +61,19 @@ pub struct PreferencesDialog {
 
     device_font_renderer: Option<DeviceFontRenderer>,
     device_font_renderer_changed: bool,
+
+    key_mappings: Vec<KeyMapping>,
+    key_mappings_changed: bool,
+    new_source_key: NamedKeyCode,
+    new_target_key: NamedKeyCode,
+    pending_targets: Vec<NamedKeyCode>,
+    capturing_target: Option<KeyCaptureTarget>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyCaptureTarget {
+    Source,
+    Target,
 }
 
 impl PreferencesDialog {
@@ -124,6 +138,13 @@ impl PreferencesDialog {
             device_font_renderer: preferences.device_font_renderer(),
             device_font_renderer_changed: false,
 
+            key_mappings: preferences.saved_key_mappings(),
+            key_mappings_changed: false,
+            new_source_key: NamedKeyCode::W,
+            new_target_key: NamedKeyCode::Up,
+            pending_targets: Vec::new(),
+            capturing_target: None,
+
             preferences,
         }
     }
@@ -132,6 +153,8 @@ impl PreferencesDialog {
         let mut keep_open = true;
         let mut should_close = false;
         let locked_text = text(locale, "preference-locked-by-cli");
+
+        self.poll_key_capture(egui_ctx);
 
         Window::new(text(locale, "preferences-dialog"))
             .open(&mut keep_open)
@@ -172,6 +195,9 @@ impl PreferencesDialog {
 
                             self.show_misc_preferences(locale, ui);
                         });
+
+                    ui.separator();
+                    self.show_key_mapping_preferences(locale, ui);
 
                     if self.restart_required() {
                         ui.colored_label(
@@ -603,6 +629,179 @@ impl PreferencesDialog {
         ui.end_row()
     }
 
+    fn poll_key_capture(&mut self, egui_ctx: &egui::Context) {
+        let Some(target) = self.capturing_target else {
+            return;
+        };
+        let captured = egui_ctx.input(|input| {
+            for event in &input.events {
+                if let egui::Event::Key {
+                    key, pressed: true, ..
+                } = event
+                {
+                    return Some(*key);
+                }
+            }
+            None
+        });
+        if let Some(key) = captured {
+            if key == egui::Key::Escape {
+                self.capturing_target = None;
+                return;
+            }
+            if let Some(named) = NamedKeyCode::from_egui_key(key) {
+                match target {
+                    KeyCaptureTarget::Source => self.new_source_key = named,
+                    KeyCaptureTarget::Target => self.new_target_key = named,
+                }
+                self.capturing_target = None;
+            }
+        }
+    }
+
+    fn show_key_mapping_preferences(&mut self, locale: &LanguageIdentifier, ui: &mut Ui) {
+        ui.label(egui::RichText::new(text(locale, "key-mappings")).strong())
+            .on_hover_text(text(locale, "key-mappings-tooltip"));
+
+        if !self.preferences.cli.key_map.is_empty() {
+            ui.small(text(locale, "key-mappings-cli-note"));
+        }
+
+        // Quick presets & clear
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(text(locale, "key-mappings-preset-wasd"))
+                .clicked()
+            {
+                self.key_mappings = preset_wasd_arrows();
+                self.key_mappings_changed = true;
+            }
+            if ui
+                .button(text(locale, "key-mappings-preset-arcade"))
+                .clicked()
+            {
+                self.key_mappings = preset_wasd_uio_jkl();
+                self.key_mappings_changed = true;
+            }
+            if !self.key_mappings.is_empty()
+                && ui.button(text(locale, "key-mappings-clear")).clicked()
+            {
+                self.key_mappings.clear();
+                self.key_mappings_changed = true;
+            }
+        });
+
+        // Existing mappings list
+        if self.key_mappings.is_empty() {
+            ui.small(text(locale, "key-mappings-empty"));
+        } else {
+            let mut remove_idx = None;
+            ScrollArea::vertical()
+                .id_salt("key-mappings-scroll")
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    for (idx, mapping) in self.key_mappings.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.monospace(format!(
+                                "{}  →  {}",
+                                mapping.source.display_label(),
+                                mapping.format_targets()
+                            ));
+                            if ui.small_button(text(locale, "remove")).clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    }
+                });
+            if let Some(idx) = remove_idx {
+                self.key_mappings.remove(idx);
+                self.key_mappings_changed = true;
+            }
+        }
+
+        // Add/edit rule row with interactive key capture and multi-target combo support
+        ui.horizontal_wrapped(|ui| {
+            ComboBox::from_id_salt("key-map-source")
+                .width(86.0)
+                .selected_text(self.new_source_key.display_label())
+                .show_ui(ui, |ui| {
+                    for &k in NamedKeyCode::mappable_keys() {
+                        ui.selectable_value(&mut self.new_source_key, k, k.display_label());
+                    }
+                });
+            let src_label = if self.capturing_target == Some(KeyCaptureTarget::Source) {
+                text(locale, "key-mappings-press-key")
+            } else {
+                text(locale, "key-mappings-capture")
+            };
+            if ui.button(src_label).clicked() {
+                self.capturing_target = Some(KeyCaptureTarget::Source);
+            }
+
+            ui.label("→");
+
+            ComboBox::from_id_salt("key-map-target")
+                .width(86.0)
+                .selected_text(self.new_target_key.display_label())
+                .show_ui(ui, |ui| {
+                    for &k in NamedKeyCode::mappable_keys() {
+                        ui.selectable_value(&mut self.new_target_key, k, k.display_label());
+                    }
+                });
+            let dst_label = if self.capturing_target == Some(KeyCaptureTarget::Target) {
+                text(locale, "key-mappings-press-key")
+            } else {
+                text(locale, "key-mappings-capture")
+            };
+            if ui.button(dst_label).clicked() {
+                self.capturing_target = Some(KeyCaptureTarget::Target);
+            }
+
+            if ui
+                .button(text(locale, "key-mappings-add-combo-target"))
+                .clicked()
+                && !self.pending_targets.contains(&self.new_target_key)
+            {
+                self.pending_targets.push(self.new_target_key);
+            }
+
+            if ui.button(text(locale, "key-mappings-add")).clicked() {
+                let mut targets = self.pending_targets.clone();
+                if targets.is_empty() {
+                    targets.push(self.new_target_key);
+                }
+                if let Ok(mapping) = KeyMapping::new(self.new_source_key, targets) {
+                    if let Some(existing) = self
+                        .key_mappings
+                        .iter_mut()
+                        .find(|m| m.source == mapping.source)
+                    {
+                        existing.targets = mapping.targets;
+                    } else {
+                        self.key_mappings.push(mapping);
+                    }
+                    self.pending_targets.clear();
+                    self.key_mappings_changed = true;
+                }
+            }
+        });
+
+        if !self.pending_targets.is_empty() {
+            let combo_str = self
+                .pending_targets
+                .iter()
+                .map(|k| k.display_label())
+                .collect::<Vec<_>>()
+                .join(" + ");
+            ui.horizontal(|ui| {
+                ui.small(combo_str);
+                if ui.small_button(text(locale, "cancel")).clicked() {
+                    self.pending_targets.clear();
+                }
+            });
+        }
+    }
+
     fn save(&self) {
         if let Err(e) = self.preferences.write_preferences(|preferences| {
             if self.graphics_backend_changed {
@@ -644,6 +843,9 @@ impl PreferencesDialog {
             }
             if self.device_font_renderer_changed {
                 preferences.set_device_font_renderer(self.device_font_renderer);
+            }
+            if self.key_mappings_changed {
+                preferences.set_key_mappings(self.key_mappings.clone());
             }
         }) {
             // [NA] TODO: Better error handling... everywhere in desktop, really
